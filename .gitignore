@@ -1,0 +1,38 @@
+# Python virtual environments
+.venv/
+.venv_gpu/
+venv/
+
+# Python cache files
+__pycache__/
+*.pyc
+*.pyo
+
+# Large AI model files
+Models/
+*.gguf
+
+# Native llama.cpp backend and CUDA libraries
+Backend/
+*.dll
+*.exe
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Python backups
+*_backup.py
+
+# Private configuration
+.env
+.env.*
+!.env.example
+
+# IDE settings
+.vscode/
+.idea/
+
+# Operating system files
+Thumbs.db
+.DS_Store
