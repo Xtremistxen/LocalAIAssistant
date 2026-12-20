@@ -1,6 +1,8 @@
 """Assignment 5.1 - Local AI Assistant with selectable personalities and vision."""
 import base64
 import io
+import math
+import tkinter as tk
 import queue
 import socket
 import subprocess
@@ -128,6 +130,74 @@ def local_request(method, url, **kwargs):
         return session.request(method, url, **kwargs)
 
 
+# <summary>
+# Copper-rimmed panels, dark metal surfaces and teal status lights.
+# Centralizing the palette makes future HUD changes easy.
+# </summary>
+COLORS = {
+    "background": "#151313", "panel": "#24201d", "well": "#151a19",
+    "field": "#302923", "rim": "#795437", "copper": "#a66d45",
+    "gold": "#ebbd79", "text": "#eee3d3", "muted": "#b9ac9a",
+    "teal": "#88e1cc", "teal_dark": "#24534a", "error": "#ff9c87",
+    "disabled": "#a89a8c", "hover": "#4a3727",
+}
+UI_FONT = ("Segoe UI", 13)
+
+
+def plate(parent, **kwargs):
+    defaults = dict(fg_color=COLORS["panel"], border_width=1,
+                    border_color=COLORS["rim"], corner_radius=7)
+    return ctk.CTkFrame(parent, **(defaults | kwargs))
+
+
+def label(parent, text, color=None, **kwargs):
+    defaults = dict(text=text, text_color=color or COLORS["text"], font=UI_FONT, height=22)
+    return ctk.CTkLabel(parent, **(defaults | kwargs))
+
+
+def section(parent, text):
+    # The horizontal rule separates actual groups of controls, not fake data.
+    frame = ctk.CTkFrame(parent, fg_color="transparent")
+    frame.grid_columnconfigure(1, weight=1)
+    label(frame, text, color=COLORS["gold"], font=("Consolas", 12, "bold")).grid(row=0, column=0, sticky="w")
+    ctk.CTkFrame(frame, height=1, fg_color=COLORS["rim"], corner_radius=0).grid(
+        row=0, column=1, padx=(8, 0), sticky="ew")
+    return frame
+
+
+def button(parent, text, command, primary=False, **kwargs):
+    defaults = dict(text=text, command=command, font=UI_FONT, height=31, width=104,
+                    fg_color=COLORS["teal_dark"] if primary else COLORS["field"],
+                    hover_color="#327567" if primary else COLORS["hover"],
+                    text_color=COLORS["teal"] if primary else COLORS["gold"],
+                    text_color_disabled=COLORS["disabled"],
+                    border_width=1, border_color=COLORS["copper"], corner_radius=4)
+    return ctk.CTkButton(parent, **(defaults | kwargs))
+
+
+def menu(parent, values, **kwargs):
+    defaults = dict(values=values, font=UI_FONT, dropdown_font=UI_FONT,
+                    fg_color=COLORS["field"], button_color=COLORS["rim"],
+                    button_hover_color=COLORS["copper"], text_color=COLORS["text"],
+                    text_color_disabled=COLORS["disabled"], dropdown_fg_color=COLORS["panel"],
+                    dropdown_hover_color=COLORS["hover"], dropdown_text_color=COLORS["text"],
+                    corner_radius=4, height=31, dynamic_resizing=False)
+    return ctk.CTkOptionMenu(parent, **(defaults | kwargs))
+
+
+def entry(parent, value=None, placeholder=None, **kwargs):
+    defaults = dict(font=UI_FONT, height=31, corner_radius=4,
+                    fg_color=COLORS["well"], border_color=COLORS["rim"],
+                    border_width=1, text_color=COLORS["text"],
+                    placeholder_text_color=COLORS["muted"])
+    if placeholder is not None:
+        defaults["placeholder_text"] = placeholder
+    widget = ctk.CTkEntry(parent, **(defaults | kwargs))
+    if value is not None:
+        widget.insert(0, value)
+    return widget
+
+
 class LocalAIAssistant(ctk.CTk):
     # <summary>
     # Set up the interface and a queue for safe worker-to-GUI communication.
@@ -135,8 +205,6 @@ class LocalAIAssistant(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title("Local AI Assistant | Dungeon Oracle")
-        self.geometry("1200x800")
-        self.minsize(950, 650)
 
         self.models = find_models()
         self.model_id = None
@@ -155,99 +223,179 @@ class LocalAIAssistant(ctk.CTk):
         self.image_name = ""
         self.preview = None
 
+        # <summary>
+        # Three-part console: engine controls, conversation terminal, and
+        # instrument panel. All colors are centralized in the shared palette.
+        # </summary>
+        self.configure(fg_color=COLORS["background"])
+        self.geometry("1380x850")
+        self.minsize(1080, 760)
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
-        ctk.CTkLabel(self, text="Local AI Assistant | Dungeon Oracle",
-                     font=("Arial", 26, "bold")).grid(row=0, column=0, pady=15)
-        toolbar = ctk.CTkFrame(self)
-        toolbar.grid(row=1, column=0, padx=20, sticky="ew")
-        toolbar.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+        self.last_elapsed = None
+        self.last_tokens = None
+        self.last_speed = None
+        self.busy_since = None
+        self._gear_phase = 0.0
+        self._animation_last = time.monotonic()
+        self._lamp_color = COLORS["gold"]
+        self._last_animation_state = None
 
-        # Keep model selection and action buttons on a separate row.
-        ctk.CTkLabel(toolbar, text="Model").grid(row=0, column=0, padx=10)
-        self.selector = ctk.CTkOptionMenu(toolbar, values=list(self.models) or ["No models found"],
-                                          width=330, command=self.select_model)
-        self.selector.grid(row=0, column=1, sticky="ew", padx=5, pady=10)
-        self.load_button = ctk.CTkButton(toolbar, text="Load Model", width=100, command=self.load_model)
-        self.load_button.grid(row=0, column=2, padx=5)
-        self.switch_button = ctk.CTkButton(toolbar, text="Switch Model", width=100, command=self.switch_model)
-        self.switch_button.grid(row=0, column=3, padx=5)
-        self.refresh_button = ctk.CTkButton(toolbar, text="Refresh", width=75, command=self.refresh_models)
-        self.refresh_button.grid(row=0, column=4, padx=5)
-        self.clear_chat_button = ctk.CTkButton(toolbar, text="Clear Chat", width=90, command=self.clear_chat)
-        self.clear_chat_button.grid(row=0, column=5, padx=(5, 10))
+        # Brass header with an actual local-engine status lamp.
+        header = plate(self, fg_color=COLORS["panel"])
+        header.grid(row=0, column=0, padx=18, pady=(16, 10), sticky="ew")
+        header.grid_columnconfigure(1, weight=1)
+        header.grid_columnconfigure(3, weight=1)
+        self.emblem = tk.Canvas(header, width=66, height=66, bg=COLORS["panel"],
+                                highlightthickness=0)
+        self.emblem.grid(row=0, column=0, rowspan=2, padx=(13, 6), pady=6)
+        self.draw_emblem()
+        label(header, "DUNGEON ORACLE", color=COLORS["gold"],
+              font=("Georgia", 29, "bold")).grid(row=0, column=1, sticky="sw", pady=(8, 0))
+        label(header, "LOCAL AI ASSISTANT  /  THE DUNGEON THAT LIED",
+              color=COLORS["muted"], font=("Consolas", 11)).grid(row=1, column=1, sticky="nw", pady=(0, 9))
+        # The central mechanical eye is a live visual status indicator.
+        self.oracle_eye = tk.Canvas(header, width=216, height=72, bg=COLORS["panel"],
+                                    highlightthickness=0)
+        self.oracle_eye.grid(row=0, column=2, rowspan=2, padx=(10, 10), pady=3)
+        self.draw_oracle_eye(COLORS["gold"])
+        status_panel = ctk.CTkFrame(header, fg_color="transparent")
+        status_panel.grid(row=0, column=3, rowspan=2, padx=16, pady=8, sticky="e")
+        self.engine_lamp = label(status_panel, "●  STANDBY", color=COLORS["gold"],
+                                 font=("Consolas", 14, "bold"), anchor="e")
+        self.engine_lamp.pack(anchor="e")
+        self.status = label(status_panel, "No model loaded", color=COLORS["muted"],
+                            anchor="e", wraplength=280, justify="right", font=("Segoe UI", 12))
+        self.status.pack(anchor="e")
 
-        # Settings are adjustable without editing Python.
-        settings = ctk.CTkFrame(toolbar, fg_color="transparent")
-        settings.grid(row=1, column=0, columnspan=6, sticky="ew", padx=10, pady=5)
-        def label(text):
-            ctk.CTkLabel(settings, text=text).pack(side="left", padx=(10, 4))
-        def entry(value, width=55):
-            widget = ctk.CTkEntry(settings, width=width)
-            widget.insert(0, value)
-            widget.pack(side="left", padx=3)
+        workspace = ctk.CTkFrame(self, fg_color="transparent")
+        workspace.grid(row=1, column=0, padx=18, pady=(0, 16), sticky="nsew")
+        workspace.grid_columnconfigure(1, weight=1)
+        workspace.grid_rowconfigure(0, weight=1)
+
+        # ENGINE CONTROLS: all model and generation settings are preserved.
+        controls = plate(workspace, width=270)
+        controls.grid(row=0, column=0, sticky="ns", padx=(0, 10))
+        controls.grid_columnconfigure(0, weight=1)
+        controls.grid_columnconfigure(1, weight=1)
+        section(controls, "ENGINE CONTROLS").grid(row=0, column=0, columnspan=2, sticky="ew", padx=12, pady=(12, 10))
+        label(controls, "Language model", anchor="w").grid(row=1, column=0, columnspan=2, padx=12, sticky="w")
+        self.selector = menu(controls, list(self.models) or ["No models found"],
+                             width=244, command=self.select_model)
+        self.selector.grid(row=2, column=0, columnspan=2, padx=12, pady=(4, 8), sticky="ew")
+        self.load_button = button(controls, "Load Model", self.load_model, primary=True)
+        self.load_button.grid(row=3, column=0, columnspan=2, padx=12, pady=(0, 5), sticky="ew")
+        self.switch_button = button(controls, "Switch Model", self.switch_model)
+        self.switch_button.grid(row=4, column=0, padx=(12, 3), pady=3, sticky="ew")
+        self.refresh_button = button(controls, "Refresh", self.refresh_models)
+        self.refresh_button.grid(row=4, column=1, padx=(3, 12), pady=3, sticky="ew")
+        section(controls, "INFERENCE SETTINGS").grid(row=5, column=0, columnspan=2, padx=12, pady=(14, 8), sticky="ew")
+
+        def setting_title(text, row, col):
+            label(controls, text, anchor="w").grid(
+                row=row, column=col, padx=(12, 3) if col == 0 else (3, 12), sticky="w")
+
+        def setting_widget(widget, row, col):
+            widget.grid(row=row, column=col, padx=(12, 3) if col == 0 else (3, 12),
+                        pady=(4, 8), sticky="ew")
             return widget
-        label("Processing")
-        self.mode_selector = ctk.CTkOptionMenu(settings, values=["GPU", "Hybrid", "CPU"], width=95,
-                                               command=lambda _: self.set_busy(self.busy))
-        self.mode_selector.pack(side="left")
-        label("Hybrid layers")
-        self.layers = entry("10")
-        label("Context")
-        self.context = ctk.CTkOptionMenu(settings, values=["2048", "4096", "8192"], width=85)
-        self.context.set("4096")
-        self.context.pack(side="left")
-        label("Max tokens")
-        self.tokens = entry("512", 65)
-        label("Temperature")
-        self.temp = entry("0.7", 60)
-        # A separate row makes the active role easy to see in the demo.
-        persona_row = ctk.CTkFrame(toolbar, fg_color="transparent")
-        persona_row.grid(row=2, column=0, columnspan=6, sticky="ew", padx=12, pady=6)
-        ctk.CTkLabel(persona_row, text="Personality").pack(side="left", padx=(0, 8))
-        self.persona_selector = ctk.CTkOptionMenu(
-            persona_row, values=[*PERSONALITIES, CUSTOM_PERSONALITY],
-            width=205, command=self.change_personality)
-        self.persona_selector.set(self.personality)
-        self.persona_selector.pack(side="left", padx=(0, 8))
-        self.prompt_button = ctk.CTkButton(
-            persona_row, text="View / Edit Prompt", width=145, command=self.show_prompt)
-        self.prompt_button.pack(side="left")
-        self.status = ctk.CTkLabel(toolbar, text="No model loaded", anchor="w", wraplength=900)
-        self.status.grid(row=3, column=0, columnspan=6, sticky="ew", padx=12, pady=(0, 8))
 
-        # Chat and image preview remain side by side.
-        body = ctk.CTkFrame(self, fg_color="transparent")
-        body.grid(row=2, column=0, padx=20, pady=10, sticky="nsew")
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(0, weight=1)
-        self.chat = ctk.CTkTextbox(body, font=("Arial", 15), wrap="word")
-        self.chat.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        setting_title("Processing", 6, 0)
+        setting_title("Hybrid layers", 6, 1)
+        self.mode_selector = setting_widget(menu(controls, ["GPU", "Hybrid", "CPU"], width=112,
+                                             command=lambda _: self.set_busy(self.busy)), 7, 0)
+        self.layers = setting_widget(entry(controls, "10", width=112), 7, 1)
+        setting_title("Context", 8, 0)
+        setting_title("Max tokens", 8, 1)
+        self.context = setting_widget(menu(controls, ["2048", "4096", "8192"], width=112), 9, 0)
+        self.context.set("4096")
+        self.tokens = setting_widget(entry(controls, "512", width=112), 9, 1)
+        setting_title("Temperature", 10, 0)
+        self.temp = setting_widget(entry(controls, "0.7", width=112), 11, 0)
+        section(controls, "PERSONALITY").grid(row=12, column=0, columnspan=2, padx=12, pady=(12, 8), sticky="ew")
+        self.persona_selector = menu(controls, [*PERSONALITIES, CUSTOM_PERSONALITY], width=244, command=self.change_personality)
+        self.persona_selector.set(self.personality)
+        self.persona_selector.grid(row=13, column=0, columnspan=2, padx=12, pady=4, sticky="ew")
+        self.prompt_button = button(controls, "View / Edit Prompt", self.show_prompt)
+        self.prompt_button.grid(row=14, column=0, columnspan=2, padx=12, pady=5, sticky="ew")
+        controls.grid_rowconfigure(15, weight=1)
+        self.model_summary = label(controls, "", color=COLORS["muted"], wraplength=230,
+                                   justify="left", anchor="w", font=("Consolas", 11))
+        self.model_summary.grid(row=16, column=0, columnspan=2, padx=12, pady=12, sticky="sw")
+
+        # CONSOLE: larger readable transcript with separate speaker colors.
+        center = plate(workspace, fg_color=COLORS["panel"])
+        center.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
+        center.grid_columnconfigure(0, weight=1)
+        center.grid_rowconfigure(1, weight=1)
+        console_header = ctk.CTkFrame(center, fg_color="transparent")
+        console_header.grid(row=0, column=0, padx=12, pady=(10, 6), sticky="ew")
+        console_header.grid_columnconfigure(0, weight=1)
+        self.console_title = label(console_header, self.personality.upper(), color=COLORS["gold"],
+                                   font=("Georgia", 20, "bold"), anchor="w")
+        self.console_title.grid(row=0, column=0, sticky="w")
+        self.clear_chat_button = button(console_header, "Clear Chat", self.clear_chat, width=94)
+        self.clear_chat_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
+        self.chat = ctk.CTkTextbox(center, font=("Segoe UI", 15), wrap="word",
+                                   fg_color=COLORS["well"], text_color=COLORS["text"],
+                                   border_color=COLORS["rim"], border_width=1, corner_radius=4,
+                                   scrollbar_button_color=COLORS["copper"], scrollbar_button_hover_color=COLORS["gold"])
+        self.chat.grid(row=1, column=0, padx=12, pady=(4, 10), sticky="nsew")
+        # Text tags keep responses easy to distinguish without changing content.
+        self.chat.tag_config("user", foreground=COLORS["teal"])
+        self.chat.tag_config("assistant", foreground=COLORS["gold"])
+        self.chat.tag_config("system", foreground=COLORS["muted"])
+        self.chat.tag_config("metrics", foreground=COLORS["teal"])
+        self.chat.tag_config("error", foreground=COLORS["error"])
         self.chat.configure(state="disabled")
-        panel = ctk.CTkFrame(body, width=260)
-        panel.grid(row=0, column=1, sticky="ns")
-        ctk.CTkLabel(panel, text="Image Attachment", font=("Arial", 18, "bold")).pack(pady=12)
-        self.image_label = ctk.CTkLabel(panel, text="No image selected", width=240, height=200)
-        self.image_label.pack(padx=10, pady=8)
-        self.filename = ctk.CTkLabel(panel, text="", wraplength=230)
-        self.filename.pack(padx=10)
-        self.upload_button = ctk.CTkButton(panel, text="Upload Image", command=self.upload_image)
-        self.upload_button.pack(padx=12, pady=8, fill="x")
-        self.camera_button = ctk.CTkButton(panel, text="Webcam Capture", command=self.capture_image)
-        self.camera_button.pack(padx=12, pady=8, fill="x")
-        self.clear_image_button = ctk.CTkButton(panel, text="Clear Image", command=self.clear_image)
-        self.clear_image_button.pack(padx=12, pady=8, fill="x")
-        ctk.CTkLabel(panel, text="Images are sent only when you press Send.",
-                     wraplength=225, text_color="gray70").pack(padx=10, pady=12)
-        bottom = ctk.CTkFrame(self)
-        bottom.grid(row=3, column=0, padx=20, pady=(0, 20), sticky="ew")
-        bottom.grid_columnconfigure(0, weight=1)
-        self.message = ctk.CTkEntry(bottom, placeholder_text="Ask your AI something...", height=45)
-        self.message.grid(row=0, column=0, padx=10, pady=10, sticky="ew")
+        composer = ctk.CTkFrame(center, fg_color="transparent")
+        composer.grid(row=2, column=0, padx=12, pady=(0, 12), sticky="ew")
+        composer.grid_columnconfigure(0, weight=1)
+        self.message = entry(composer, placeholder="Enter a message or request a mission...", height=43)
+        self.message.grid(row=0, column=0, sticky="ew", padx=(0, 8))
         self.message.bind("<Return>", self.send_message)
-        self.send_button = ctk.CTkButton(bottom, text="Send", width=100, height=45, command=self.send_message)
-        self.send_button.grid(row=0, column=1, padx=10)
-        self.append_chat(f"Active personality: {self.personality}\nSelect a model and click Load Model.\n\n")
+        self.send_button = button(composer, "Send", self.send_message, primary=True, width=90, height=43)
+        self.send_button.grid(row=0, column=1)
+
+        # INSTRUMENTS: display measured values rather than decorative readings.
+        panel = plate(workspace, width=252)
+        panel.grid(row=0, column=2, sticky="ns")
+        panel.grid_columnconfigure(0, weight=1)
+        section(panel, "PERFORMANCE").grid(row=0, column=0, padx=12, pady=(12, 4), sticky="ew")
+        self.speed_gauge = tk.Canvas(panel, width=224, height=114,
+                                     bg=COLORS["panel"], highlightthickness=0)
+        self.speed_gauge.grid(row=1, column=0, padx=12, pady=0)
+        self.draw_gauge()
+        metric_row = ctk.CTkFrame(panel, fg_color="transparent")
+        metric_row.grid(row=2, column=0, padx=12, pady=(4, 4), sticky="ew")
+        metric_row.grid_columnconfigure(0, weight=1)
+        metric_row.grid_columnconfigure(1, weight=1)
+        self.time_value = self.metric_tile(metric_row, 0, "LAST TIME", "—")
+        self.token_value = self.metric_tile(metric_row, 1, "TOKENS", "—")
+        self.activity = label(panel, "Waiting for a model", color=COLORS["muted"],
+                              font=("Consolas", 11), wraplength=220)
+        self.activity.grid(row=3, column=0, padx=10, pady=(1, 6), sticky="ew")
+        section(panel, "IMAGE ATTACHMENT").grid(row=4, column=0, padx=12, pady=(12, 6), sticky="ew")
+        image_well = ctk.CTkFrame(panel, fg_color=COLORS["well"], border_width=1,
+                                  border_color=COLORS["rim"], corner_radius=4)
+        image_well.grid(row=5, column=0, padx=12, pady=4, sticky="ew")
+        self.image_label = label(image_well, "No image selected", width=224, height=128,
+                                 color=COLORS["muted"], font=("Consolas", 11))
+        self.image_label.pack(padx=2, pady=2)
+        self.filename = label(panel, "", wraplength=220, color=COLORS["muted"], font=("Segoe UI", 11))
+        self.filename.grid(row=6, column=0, padx=10, pady=(0, 2))
+        self.upload_button = button(panel, "Upload Image", self.upload_image)
+        self.upload_button.grid(row=7, column=0, padx=12, pady=3, sticky="ew")
+        self.camera_button = button(panel, "Webcam Capture", self.capture_image)
+        self.camera_button.grid(row=8, column=0, padx=12, pady=3, sticky="ew")
+        self.clear_image_button = button(panel, "Clear Image", self.clear_image)
+        self.clear_image_button.grid(row=9, column=0, padx=12, pady=3, sticky="ew")
+        label(panel, "Images are sent only when you press Send.",
+              wraplength=220, color=COLORS["muted"], font=("Segoe UI", 11)).grid(
+                  row=10, column=0, padx=12, pady=(5, 10), sticky="ew")
+        panel.grid_rowconfigure(11, weight=1)
+
+        self.append_chat(f"Active personality: {self.personality}\nSelect a model and click Load Model.\n\n", "system")
         # Start our personality experiments with the small text model if present.
         small_model = "Dolphin3.0-Qwen2.5-3b_Q8_0_T.gguf"
         if small_model in self.models:
@@ -255,11 +403,206 @@ class LocalAIAssistant(ctk.CTk):
         self.select_model(self.selector.get())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.check_results)
+        self.after(45, self.animate_clockwork)
+
+    # <summary>
+    # Draw an actual toothed clockwork gear from polar coordinates.
+    # The phase changes the tooth and spoke positions without changing the
+    # center of the gear. All artwork is generated by Tkinter.
+    # </summary>
+    def draw_gear(self, canvas, cx, cy, radius, teeth, phase):
+        points = []
+        for tooth in range(teeth):
+            for offset, scale in ((0.0, .82), (.19, 1.0), (.51, 1.0), (.72, .82)):
+                angle = phase + (tooth + offset) * math.tau / teeth
+                points.extend((cx + radius * scale * math.cos(angle),
+                               cy + radius * scale * math.sin(angle)))
+        canvas.create_polygon(*points, fill=COLORS["rim"], outline=COLORS["gold"], width=1)
+        inner = radius * .68
+        canvas.create_oval(cx-inner, cy-inner, cx+inner, cy+inner,
+                           fill=COLORS["well"], outline=COLORS["copper"], width=2)
+        for spoke in range(5):
+            angle = phase + spoke * math.tau / 5
+            canvas.create_line(cx, cy, cx+inner*math.cos(angle), cy+inner*math.sin(angle),
+                               fill=COLORS["copper"], width=max(2, int(radius / 9)))
+        hub = radius * .26
+        canvas.create_oval(cx-hub, cy-hub, cx+hub, cy+hub,
+                           fill=COLORS["field"], outline=COLORS["gold"], width=1)
+
+    @staticmethod
+    def mix_color(first, second, amount):
+        # Blend RGB values for a gentle optical glow, not a flashing strobe.
+        amount = max(0.0, min(1.0, amount))
+        left = [int(first[i:i+2], 16) for i in (1, 3, 5)]
+        right = [int(second[i:i+2], 16) for i in (1, 3, 5)]
+        return "#" + "".join(f"{round(a + (b-a)*amount):02x}" for a, b in zip(left, right))
+
+    def draw_emblem(self, color=None, phase=0.0):
+        canvas = self.emblem
+        canvas.delete("all")
+        self.draw_gear(canvas, 33, 33, 30, 12, phase)
+        canvas.create_oval(16, 16, 50, 50, fill=COLORS["well"],
+                           outline=COLORS["gold"], width=2)
+        glow = color or COLORS["gold"]
+        canvas.create_oval(22, 22, 44, 44, fill=glow, outline=COLORS["copper"], width=2)
+        canvas.create_oval(28, 28, 38, 38, fill=COLORS["well"], outline="")
+        canvas.create_oval(29, 29, 33, 33, fill=COLORS["text"], outline="")
+
+    # <summary>
+    # The mechanical eye is an original vector drawing made with canvas shapes.
+    # When a real operation is running, its iris rotates and the side gears
+    # counter-rotate. The eye has no camera or sensor connection of its own.
+    # </summary>
+    def draw_oracle_eye(self, color, phase=0.0, working=False):
+        c = self.oracle_eye
+        c.delete("all")
+        cx, cy = 108, 36
+        # Copper pipes, side gears and the central bolted metal housing.
+        for y in (20, 52):
+            c.create_line(6, y, 210, y, fill=COLORS["rim"], width=4)
+            c.create_line(6, y-1, 210, y-1, fill=COLORS["copper"], width=1)
+        self.draw_gear(c, 30, cy, 25, 12, phase)
+        self.draw_gear(c, 186, cy, 25, 12, -phase + math.pi/12)
+        c.create_polygon(43, 36, 63, 13, 91, 5, 125, 5, 153, 13,
+                         173, 36, 153, 59, 125, 67, 91, 67, 63, 59,
+                         fill=COLORS["field"], outline=COLORS["copper"], width=2)
+        c.create_line(46, 35, 65, 15, 92, 8, 124, 8, 151, 15, 170, 35,
+                      fill=COLORS["gold"], width=1)
+        # Rivets are part of the eye's casing, not decorative status readouts.
+        for x, y in ((58, 35), (158, 35), (80, 16), (136, 16),
+                     (80, 56), (136, 56)):
+            c.create_oval(x-3, y-3, x+3, y+3, fill=COLORS["copper"],
+                          outline=COLORS["gold"], width=1)
+            c.create_line(x-1, y+1, x+1, y-1, fill=COLORS["background"], width=1)
+        # A dark optical chamber with concentric brass rings and aperture blades.
+        c.create_oval(75, 3, 141, 69, fill=COLORS["well"], outline=COLORS["rim"], width=3)
+        c.create_oval(80, 8, 136, 64, fill=COLORS["well"], outline=COLORS["gold"], width=1)
+        optical = COLORS["teal"] if working else color
+        pulse = .72 + .28 * (1 + math.sin(phase * 1.8)) / 2 if working else .76
+        glow = self.mix_color(COLORS["teal_dark"] if working or color == COLORS["teal"]
+                              else COLORS["rim"], optical, pulse)
+        c.create_oval(cx-23, cy-23, cx+23, cy+23, fill=COLORS["well"], outline=glow, width=3)
+        for i in range(12):
+            a = phase * -.7 + i * math.tau / 12
+            b = a + .25
+            c.create_polygon(cx+8*math.cos(a), cy+8*math.sin(a),
+                             cx+19*math.cos(b), cy+19*math.sin(b),
+                             cx+19*math.cos(b+.39), cy+19*math.sin(b+.39),
+                             cx+10*math.cos(a+.5), cy+10*math.sin(a+.5),
+                             fill=self.mix_color(COLORS["field"], glow, .58 + .22*(i%2)),
+                             outline=COLORS["well"])
+        c.create_oval(cx-11, cy-11, cx+11, cy+11, fill=glow, outline=optical, width=1)
+        pupil = 5.8 + 1.8 * math.sin(phase * 1.2) if working else 6.5
+        c.create_oval(cx-pupil, cy-pupil, cx+pupil, cy+pupil,
+                      fill=COLORS["background"], outline="")
+        c.create_oval(cx-5, cy-7, cx-2, cy-4, fill=COLORS["text"], outline="")
+
+    # <summary>
+    # Tkinter animation runs on its own event-loop timer. No sleeping, worker
+    # threads, or extra GPU work are used to draw it. When the model is idle
+    # the phase is frozen and no frames are redrawn until the state changes.
+    # </summary>
+    def animate_clockwork(self):
+        if self.closing.is_set():
+            return
+        now = time.monotonic()
+        delta = min(.15, max(0.0, now - self._animation_last))
+        self._animation_last = now
+        if self.busy:
+            self._gear_phase += delta * 2.25
+            self.draw_emblem(self._lamp_color, self._gear_phase)
+            self.draw_oracle_eye(self._lamp_color, self._gear_phase, working=True)
+        self.after(45, self.animate_clockwork)
+
+    # <summary>
+    # The speedometer uses real completion tokens divided by request time.
+    # The scale expands for faster hardware; idle reads as unavailable.
+    # </summary>
+    def draw_gauge(self):
+        c = self.speed_gauge
+        c.delete("all")
+        speed = self.last_speed
+        maximum = max(100, math.ceil((speed or 0) / 50) * 50)
+        cx, cy, radius = 112, 91, 75
+        c.create_arc(cx-radius, cy-radius, cx+radius, cy+radius, start=0,
+                     extent=180, style="arc", width=8, outline=COLORS["rim"])
+        for index in range(11):
+            angle = math.pi - index * math.pi / 10
+            c.create_line(cx+radius*math.cos(angle), cy-radius*math.sin(angle),
+                          cx+(radius-11)*math.cos(angle), cy-(radius-11)*math.sin(angle),
+                          fill=COLORS["gold"], width=2)
+        if speed is not None:
+            fraction = min(1, max(0, speed / maximum))
+            if fraction:
+                c.create_arc(cx-radius, cy-radius, cx+radius, cy+radius,
+                             start=180-fraction*180, extent=fraction*180,
+                             style="arc", width=5, outline=COLORS["teal"])
+            angle = math.pi - fraction * math.pi
+            # A short pointer at the rim keeps the numeric readout unobstructed.
+            c.create_line(cx+55*math.cos(angle), cy-55*math.sin(angle),
+                          cx+72*math.cos(angle), cy-72*math.sin(angle),
+                          fill=COLORS["teal"], width=3)
+        c.create_oval(cx-4, cy-4, cx+4, cy+4, fill=COLORS["copper"], outline=COLORS["gold"])
+        c.create_text(cx, 58, text=f"{speed:.2f}" if speed is not None else "—",
+                      fill=COLORS["teal"], font=("Consolas", 19, "bold"))
+        c.create_text(cx, 77, text="tokens/sec", fill=COLORS["muted"], font=("Consolas", 9))
+        c.create_text(33, 106, text="0", fill=COLORS["muted"], font=("Consolas", 9))
+        c.create_text(191, 106, text=str(maximum), fill=COLORS["muted"], font=("Consolas", 9))
+
+    def metric_tile(self, parent, column, title, initial):
+        tile = plate(parent, fg_color=COLORS["well"])
+        tile.grid(row=0, column=column, sticky="ew", padx=(0, 3) if column == 0 else (3, 0))
+        label(tile, title, color=COLORS["muted"], font=("Consolas", 10)).pack(pady=(5, 0))
+        value = label(tile, initial, color=COLORS["teal"], font=("Consolas", 16, "bold"))
+        value.pack(pady=(0, 5))
+        return value
+
+    # <summary>
+    # Update indicators from actual application state. The timer is elapsed
+    # worker time, not an invented percentage or hardware utilization reading.
+    # </summary>
+    def update_hud(self):
+        status = self.status.cget("text")
+        if self.busy:
+            name, color = "WORKING", COLORS["gold"]
+            elapsed = time.monotonic() - self.busy_since if self.busy_since is not None else 0
+            activity = f"Operation elapsed: {elapsed:.1f}s"
+        elif "error" in status.lower() or "backend stopped" in status.lower() or "invalid settings" in status.lower():
+            name, color, activity = "CHECK CONSOLE", COLORS["error"], "See conversation or log"
+        elif self.model_id:
+            name, color, activity = "ONLINE", COLORS["teal"], "Ready for input"
+        else:
+            name, color, activity = "STANDBY", COLORS["gold"], "Waiting for a model"
+        self.engine_lamp.configure(text=f"●  {name}", text_color=color)
+        self.activity.configure(text=activity)
+        animation_state = (color, self.busy)
+        if self._last_animation_state != animation_state:
+            self._lamp_color = color
+            self._last_animation_state = animation_state
+            self.draw_emblem(color, self._gear_phase)
+            self.draw_oracle_eye(color, self._gear_phase, working=self.busy)
+        mode = self.mode or self.mode_selector.get()
+        capability = ("Text + Vision" if self.vision else "Text only") if self.model_id else "Not loaded"
+        # The full filename is visible here even if the dropdown clips long names.
+        summary = f"{self.selector.get()}\n\n{mode} requested  |  {capability}\nLocal server: 127.0.0.1"
+        if self.model_summary.cget("text") != summary:
+            self.model_summary.configure(text=summary)
+
+    def update_metrics(self, elapsed=None, count=None):
+        self.last_elapsed, self.last_tokens = elapsed, count
+        self.last_speed = count / max(elapsed, 0.000001) if elapsed is not None and count is not None else None
+        self.time_value.configure(text=f"{elapsed:.2f}s" if elapsed is not None else "—")
+        self.token_value.configure(text=str(count) if count is not None else "—")
+        self.draw_gauge()
+
 
     # <summary>Update chat widgets only from the main GUI thread.</summary>
-    def append_chat(self, text):
+    def append_chat(self, text, tag=None):
         self.chat.configure(state="normal")
-        self.chat.insert("end", text)
+        if tag:
+            self.chat.insert("end", text, (tag,))
+        else:
+            self.chat.insert("end", text)
         self.chat.configure(state="disabled")
         self.chat.see("end")
 
@@ -268,6 +611,10 @@ class LocalAIAssistant(ctk.CTk):
     # Generation settings can be changed between messages.
     # </summary>
     def set_busy(self, busy):
+        if busy and not self.busy:
+            self.busy_since = time.monotonic()
+        elif not busy:
+            self.busy_since = None
         self.busy = busy
         idle = not busy
         loaded = self.model_id is not None
@@ -287,6 +634,7 @@ class LocalAIAssistant(ctk.CTk):
         for widget in (self.upload_button, self.camera_button):
             state(widget, idle and loaded and self.vision)
         state(self.clear_image_button, idle and self.image is not None)
+        self.update_hud()
 
     # <summary>Suggest a conservative processing mode for larger models.</summary>
     def select_model(self, name):
@@ -405,6 +753,7 @@ class LocalAIAssistant(ctk.CTk):
         self.model_id = self.url = self.mode = None
         self.vision = False
         self.messages = [self.active_system_message()]
+        self.update_metrics()
         self.clear_image()
 
     # <summary>
@@ -438,7 +787,7 @@ class LocalAIAssistant(ctk.CTk):
         self.image = image.copy()
         self.image_name = name
         small = image.copy()
-        small.thumbnail((240, 200), Image.Resampling.LANCZOS)
+        small.thumbnail((216, 120), Image.Resampling.LANCZOS)
         self.preview = ctk.CTkImage(light_image=small, dark_image=small, size=small.size)
         self.image_label.configure(image=self.preview, text="")
         self.filename.configure(text=name)
@@ -498,6 +847,7 @@ class LocalAIAssistant(ctk.CTk):
             return
         if name != self.personality:
             self.personality = name
+            self.console_title.configure(text=name.upper())
             self.clear_chat()
 
     # <summary>
@@ -509,19 +859,22 @@ class LocalAIAssistant(ctk.CTk):
             return
         dialog = ctk.CTkToplevel(self)
         dialog.title(f"System Prompt | {self.personality}")
+        dialog.configure(fg_color=COLORS["panel"])
         dialog.geometry("660x420")
         dialog.transient(self)
         dialog.grid_columnconfigure(0, weight=1)
         dialog.grid_rowconfigure(1, weight=1)
         is_custom = self.personality == CUSTOM_PERSONALITY
-        ctk.CTkLabel(dialog, text=self.personality,
-                     font=("Arial", 20, "bold")).grid(row=0, column=0, pady=12)
-        editor = ctk.CTkTextbox(dialog, wrap="word")
+        label(dialog, self.personality, color=COLORS["gold"],
+              font=("Georgia", 20, "bold")).grid(row=0, column=0, pady=12)
+        editor = ctk.CTkTextbox(dialog, wrap="word", fg_color=COLORS["well"],
+                                text_color=COLORS["text"], border_width=1, border_color=COLORS["rim"],
+                                font=("Segoe UI", 14))
         editor.grid(row=1, column=0, sticky="nsew", padx=16, pady=8)
         editor.insert("1.0", self.active_system_message()["content"])
         if not is_custom:
             editor.configure(state="disabled")
-        feedback = ctk.CTkLabel(dialog, text=(
+        feedback = label(dialog, (
             "Applying a new prompt clears the conversation." if is_custom
             else "Select Custom Personality to write your own policy."))
         feedback.grid(row=2, column=0, pady=6)
@@ -535,8 +888,8 @@ class LocalAIAssistant(ctk.CTk):
             dialog.destroy()
             self.clear_chat()
 
-        ctk.CTkButton(dialog, text="Apply Prompt" if is_custom else "Close",
-                      command=apply_prompt if is_custom else dialog.destroy).grid(
+        button(dialog, "Apply Prompt" if is_custom else "Close",
+               apply_prompt if is_custom else dialog.destroy, primary=True).grid(
                           row=3, column=0, pady=(5, 15))
         dialog.wait_visibility()
         dialog.grab_set()
@@ -549,7 +902,7 @@ class LocalAIAssistant(ctk.CTk):
         self.chat.delete("1.0", "end")
         self.chat.configure(state="disabled")
         self.clear_image()
-        self.append_chat(f"Started a new conversation as {self.personality}.\n\n")
+        self.append_chat(f"Started a new conversation as {self.personality}.\n\n", "system")
 
     # <summary>
     # Encode the current attachment as a data URL and build the request.
@@ -577,8 +930,9 @@ class LocalAIAssistant(ctk.CTk):
             encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
             content = [{"type": "text", "text": text},
                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + encoded}}]
-            self.append_chat(f"Attached image: {self.image_name}\n")
-        self.append_chat(f"You: {text}\n\n")
+            self.append_chat(f"Attached image: {self.image_name}\n", "system")
+        self.append_chat("You\n", "user")
+        self.append_chat(f"{text}\n\n")
         self.message.delete(0, "end")
         recent = [self.messages[0]] + self.messages[1:][-6:] + [{"role": "user", "content": content}]
         self.set_busy(True)
@@ -617,13 +971,14 @@ class LocalAIAssistant(ctk.CTk):
                 if kind == "loaded":
                     self.model_id, self.url, self.vision, self.mode, name = value
                     self.messages = [self.active_system_message()]
+                    self.update_metrics()
                     self.clear_image()
                     self.status.configure(text=f"Ready | {self.mode} requested | " + ("Vision + Text" if self.vision else "Text only"))
-                    self.append_chat(f"Loaded: {name} ({self.mode} requested)\nActive personality: {self.personality}\n\n")
+                    self.append_chat(f"Loaded: {name} ({self.mode} requested)\nActive personality: {self.personality}\n\n", "system")
                 elif kind == "unloaded":
                     self.reset_model()
                     self.status.configure(text="No model loaded")
-                    self.append_chat("Model unloaded. Select another model and click Load Model.\n\n")
+                    self.append_chat("Model unloaded. Select another model and click Load Model.\n\n", "system")
                 elif kind == "camera":
                     self.set_image(value, "Webcam capture")
                     self.status.configure(text="Webcam image ready")
@@ -640,14 +995,16 @@ class LocalAIAssistant(ctk.CTk):
                         "DeepCoder-14B-Preview_Q5_K_M.gguf": "DeepCoder 14B",
                         "vicuna-13b-v1.5.gguf": "Vicuna 13B"
                     }.get(display_name, Path(display_name).stem)
-                    self.append_chat(f"{self.personality} ({display_name}):\n{answer or '[No response generated]'}\n\n")
-                    self.append_chat(f"----- Performance Results -----\nResponse time: {elapsed:.2f} seconds\n")
+                    self.append_chat(f"{self.personality}  /  {display_name}\n", "assistant")
+                    self.append_chat(f"{answer or '[No response generated]'}\n\n")
+                    self.update_metrics(elapsed, count)
+                    self.append_chat(f"PERFORMANCE RESULTS\nResponse time: {elapsed:.2f} seconds\n", "metrics")
                     if count is not None:
-                        self.append_chat(f"Output tokens: {count}\nAverage output speed: {count / max(elapsed, 0.000001):.2f} tokens/sec\n")
-                    self.append_chat("--------------------------------\n\n")
+                        self.append_chat(f"Output tokens: {count}\nAverage output speed: {count / max(elapsed, 0.000001):.2f} tokens/sec\n", "metrics")
+                    self.append_chat("\n")
                     self.status.configure(text=f"Ready | {self.mode} requested | Last: {elapsed:.2f}s")
                 else:
-                    self.append_chat(f"Error: {value}\n\n")
+                    self.append_chat(f"Error: {value}\n\n", "error")
                     self.status.configure(text="Error - check chat")
                 self.set_busy(False)
         except queue.Empty:
@@ -657,6 +1014,7 @@ class LocalAIAssistant(ctk.CTk):
             self.reset_model()
             self.status.configure(text="Backend stopped. See llama_server.log.")
             self.set_busy(False)
+        self.update_hud()
         self.after(100, self.check_results)
 
 
